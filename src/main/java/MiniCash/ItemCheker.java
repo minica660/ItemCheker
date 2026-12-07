@@ -20,7 +20,7 @@ public final class ItemCheker extends JavaPlugin {
         ItemChekerAPI.init(this,configManager);
         getServer().getPluginManager().registerEvents(new Event(), this);
 
-        registerCommand("ilock",new LockCommand());
+        registerCommand("icheck",new LockCommand());
     }
 
     @Override

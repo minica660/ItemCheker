@@ -12,7 +12,9 @@ import org.bukkit.event.inventory.*;
 import org.bukkit.inventory.*;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 public class Event implements Listener {
 
@@ -30,51 +32,73 @@ public class Event implements Listener {
 
         InventoryType type = topInventory.getType();
 
+        // 保護を行うInventoryTypeかどうかを判定
+        if (!isRestrictedInventory(type)) {
+            return;
+        }
+
+
         ItemStack item = event.getCurrentItem();
         ItemStack cursorItem = event.getCursor();
 
-//        if (!protectType(type)) {
-//            return;
-//        }
 
-
+        // シフトクリック時の判定
         if (clickedInventory == bottomInventory) {
-            if (event.isShiftClick() && ItemChekerAPI.isProtectionLocked(item)) {
-                if (isRestrictedInventory(type)) {
-                    event.setCancelled(true);
-                    return;
-                }
+            if (event.isShiftClick() && ItemChekerAPI.isInventoryBlocked(item, type)) {
+
+                event.setCancelled(true);
+
+                return;
+
             }
             return;
         }
 
 
-
-        if (clickedInventory == topInventory && isRestrictedInventory(type)) {
+        if (clickedInventory == topInventory && isProcessingSlot(type, event.getSlot())) {
 
             // マウスカーソルに制限アイテムを持った状態で、作業枠をクリックしたとき
-            if (ItemChekerAPI.isProtectionLocked(cursorItem)) {
-                if (isProcessingSlot(type, event.getSlot())) {
-                    event.setCancelled(true);
-                    return;
-                }
+            if (ItemChekerAPI.isInventoryBlocked(cursorItem, type)) {
+                event.setCancelled(true);
+                return;
+
             }
 
             // スロットに元々ある制限アイテムを、作業枠の中で動かそうとしたとき
-            if (ItemChekerAPI.isProtectionLocked(item)) {
-                if (isProcessingSlot(type, event.getSlot())) {
-                    event.setCancelled(true);
-                    return;
-                }
+            if (ItemChekerAPI.isInventoryBlocked(item, type)) {
+                event.setCancelled(true);
+                return;
+
             }
         }
 
         //  数字キー（ホットバー）による上側へのすり抜け対策
         if (event.getClick() == ClickType.NUMBER_KEY) {
-            // アイテムを送り込もうとしたターゲット（スロット）が「上側」かつ「素材スロット」の場合のみブロック
-            if (clickedInventory == topInventory && isProcessingSlot(type, event.getSlot())) {
+
+            ItemStack hotbarItem = event.getWhoClicked().getInventory().getItem(event.getHotbarButton());
+
+            // アイテムを送り込もうとしたターゲット（スロット）が上側かつ素材スロットの場合のみブロック
+            if (ItemChekerAPI.isInventoryBlocked(hotbarItem, type)) {
                 event.setCancelled(true);
+                return;
             }
+
+        }
+
+
+        // オフハンド入れ替え対策
+        if (event.getClick() == ClickType.SWAP_OFFHAND) {
+
+
+            ItemStack offHandItem = event.getWhoClicked().getInventory().getItemInOffHand();
+
+            if (ItemChekerAPI.isInventoryBlocked(offHandItem, type)) {
+
+                event.setCancelled(true);
+
+                return;
+            }
+
         }
 
 
@@ -87,36 +111,55 @@ public class Event implements Listener {
 
         Recipe recipe = Bukkit.getRecipe(event.getRecipe());
 
-        if (recipe == null){
+        if (recipe == null) {
             return;
         }
 
-        List<Material> requiredMaterials = new ArrayList<>();
+        // レシピの種類に応じて、チェックするアクションを切り替え
+        AllowedAction targetAction = (recipe instanceof CookingRecipe<?>)
+                ? AllowedAction.FURNACE
+                : AllowedAction.WORKBENCH;
+
+        Set<Material> requiredMaterials = new HashSet<>();
 
         if (recipe instanceof ShapedRecipe shaped) {
-            for (ItemStack ingredient : shaped.getIngredientMap().values()) {
-                if (ingredient != null) requiredMaterials.add(ingredient.getType());
+
+            for (RecipeChoice choice : shaped.getChoiceMap().values()) {
+
+                collectMaterialsFromChoice(choice, requiredMaterials);
+
             }
-        } else if (recipe instanceof ShapelessRecipe shapeless) {
-            for (ItemStack ingredient : shapeless.getIngredientList()) {
-                if (ingredient != null) requiredMaterials.add(ingredient.getType());
+
+        }else if (recipe instanceof ShapelessRecipe shapeless) {
+
+            for (RecipeChoice choice : shapeless.getChoiceList()) {
+
+                collectMaterialsFromChoice(choice, requiredMaterials);
+
             }
-        } else if (recipe instanceof CookingRecipe<?> cooking) { // かまど、燻製器、溶鉱炉など
-            RecipeChoice choice = cooking.getInputChoice();
-            if (choice instanceof RecipeChoice.MaterialChoice matChoice) {
-                requiredMaterials.addAll(matChoice.getChoices());
-            }
+
+        } else if (recipe instanceof CookingRecipe<?> cooking) {
+
+            collectMaterialsFromChoice(cooking.getInputChoice(), requiredMaterials);
+
         }
 
-        if (requiredMaterials.isEmpty()) return;
+        if (requiredMaterials.isEmpty()) {
+            return;
+        }
 
         for (ItemStack item : player.getInventory().getContents()) {
-            if (item == null || item.getType() == Material.AIR) continue;
 
-            if (requiredMaterials.contains(item.getType()) && ItemChekerAPI.isProtectionLocked(item)) {
+            if (item == null || item.getType() == Material.AIR){
+                continue;
+            }
+
+            // 必要な素材と一致し、かつ「作業台(またはかまど)」が許可されていないアイテムならキャンセル
+            if (requiredMaterials.contains(item.getType()) && ItemChekerAPI.isActionBlocked(item, targetAction)) {
                 event.setCancelled(true);
                 return;
             }
+
         }
     }
 
@@ -139,7 +182,7 @@ public class Event implements Listener {
         }
 
 
-        if (ItemChekerAPI.isProtectionLocked(draggedItem)) {
+        if (ItemChekerAPI.isInventoryBlocked(draggedItem,type)) {
 
             for (int rawSlot : event.getRawSlots()) {
 
@@ -154,10 +197,40 @@ public class Event implements Listener {
     }
 
     @EventHandler
-    public void onBlockPlace(BlockPlaceEvent event) {
+    public void inventoryPickup(InventoryPickupItemEvent event) {
 
-        if (ItemChekerAPI.isProtectionLocked(event.getItemInHand())) {
+        if (event.isCancelled()) {
+            return;
+        }
+
+        ItemStack item = event.getItem().getItemStack();
+
+        if (event.getInventory().getType() == InventoryType.HOPPER && ItemChekerAPI.isProtectionLocked(item)) {
             event.setCancelled(true);
+        }
+    }
+
+
+//    @EventHandler
+//    public void onBlockPlace(BlockPlaceEvent event) {
+//
+//        if (ItemChekerAPI.isProtectionLocked(event.getItemInHand())) {
+//            event.setCancelled(true);
+//        }
+//
+//    }
+
+
+    private void collectMaterialsFromChoice(RecipeChoice recipeChoice, Set<Material> target) {
+
+        if (recipeChoice instanceof RecipeChoice.MaterialChoice matChoice) {
+            target.addAll(matChoice.getChoices());
+        } else if (recipeChoice instanceof RecipeChoice.ExactChoice exactChoice) {
+            for (ItemStack stack : exactChoice.getChoices()) {
+                if (stack != null) {
+                    target.add(stack.getType());
+                }
+            }
         }
 
     }
@@ -172,24 +245,6 @@ public class Event implements Listener {
     }
 
 
-//    private boolean protectType(InventoryType type){
-//        return type == InventoryType.WORKBENCH
-//                || type == InventoryType.ANVIL
-//                || type == InventoryType.SMITHING       // 鍛冶台を追加
-//                || type == InventoryType.CARTOGRAPHY
-//                || type == InventoryType.FURNACE
-//                || type == InventoryType.SMOKER
-//                || type == InventoryType.BLAST_FURNACE
-//                || type == InventoryType.BREWING
-//                || type == InventoryType.HOPPER
-//                || type == InventoryType.ENCHANTING
-//                || type == InventoryType.GRINDSTONE
-//                || type == InventoryType.LOOM
-//                || type == InventoryType.STONECUTTER
-//                || type == InventoryType.BEACON
-//                || type == InventoryType.CRAFTER;
-//    }
-
 
     private boolean isProcessingSlot(InventoryType type, int slot) {
         return switch (type) {
@@ -203,59 +258,7 @@ public class Event implements Listener {
         };
     }
 
-//    private boolean isMaterialSlot(InventoryType type, int slot) {
-//        return switch (type) {
-//            // 作業台
-//            case WORKBENCH -> (slot >= 1 && slot <= 9);
-//
-//            // 金床
-//            case ANVIL -> (slot == 0 || slot == 1);
-//
-//            // 鍛冶台
-//            case SMITHING -> (slot >= 0 && slot <= 2);
-//
-//            // 製図台
-//            case CARTOGRAPHY -> (slot == 0 || slot == 1);
-//
-//            case FURNACE, SMOKER, BLAST_FURNACE -> (slot == 0 || slot == 1);
-//            // 醸造台
-//            case BREWING -> (slot >= 0 && slot <= 4);
-//            // エンチャントテーブル
-//            case ENCHANTING -> (slot == 0 || slot == 1);
-//            // 砥石
-//            case GRINDSTONE -> (slot == 0 || slot == 1);
-//            // 織機
-//            case LOOM -> (slot >= 0 && slot <= 2);
-//            // ストーンカッター
-//            case STONECUTTER -> (slot == 0);
-//            // ビーコン
-//            case BEACON -> (slot == 0);
-//
-//            case CRAFTER -> (slot >= 0 && slot <= 8);
-//
-//            case HOPPER -> (slot >= 0 && slot <= 4);
-//
-//            default -> false;
-//        };
-//    }
 
 
-    @EventHandler
-    public void inventoryPickup(InventoryPickupItemEvent event) {
-
-        if (event.isCancelled()) {
-            return;
-        }
-
-        ItemStack item = event.getItem().getItemStack();
-
-        if (ItemChekerAPI.isProtectionLocked(item)) {
-            if (event.getInventory().getType() == InventoryType.HOPPER) {
-
-                event.setCancelled(true);
-
-            }
-        }
-    }
 
 }
